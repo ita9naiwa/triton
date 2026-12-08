@@ -187,9 +187,24 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     return op;
   if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
     rewriter.setInsertionPoint(op);
-    Value cnd = getPredMask(rewriter, ifOp.getCondition().getType(),
-                            ifOp.getCondition(), pred);
-    ifOp.getConditionMutable().assign(cnd);
+    if (ifOp.getElseRegion().empty()) {
+      Value cnd = getPredMask(rewriter, ifOp.getCondition().getType(),
+                              ifOp.getCondition(), pred);
+      ifOp.getConditionMutable().assign(cnd);
+      return op;
+    }
+    // When scf.if has an else region, ANDing `pred` into the condition would
+    // force the else branch to execute whenever `pred` is false (e.g., on
+    // out-of-bounds pipeliner prologue/prefetch iterations). Predicate
+    // operations inside both regions directly instead.
+    for (Operation &nested : llvm::make_early_inc_range(*ifOp.thenBlock())) {
+      if (!isa<scf::YieldOp>(nested))
+        predicateOp(rewriter, &nested, pred);
+    }
+    for (Operation &nested : llvm::make_early_inc_range(*ifOp.elseBlock())) {
+      if (!isa<scf::YieldOp>(nested))
+        predicateOp(rewriter, &nested, pred);
+    }
     return op;
   }
   if (auto asyncCopyOp = dyn_cast<ttg::AsyncCopyGlobalToLocalOp>(op)) {
